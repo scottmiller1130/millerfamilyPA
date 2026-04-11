@@ -200,7 +200,7 @@ export async function listCalendars(
     id: c.id!,
     name: c.summary || c.id!,
     primary: c.primary || false,
-    color: c.backgroundColor,
+    color: c.backgroundColor ?? undefined,
   }));
 }
 
