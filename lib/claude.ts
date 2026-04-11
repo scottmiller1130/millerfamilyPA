@@ -18,23 +18,20 @@ import * as slack from "./slack";
 //
 //  3. SYNTHESIZE
 //     - Haiku: reads, lists, summaries, briefings (~80% of queries)
-//     - Sonnet: drafting emails/messages, nuanced judgment, multi-constraint scheduling
+//     - Sonnet: drafting emails/messages, nuanced judgment, complex scheduling
 //     Cost: ~$0.001 (Haiku) or ~$0.004 (Sonnet)
-//
-// Per-query total:
-//   Simple read query:     Sonnet plan $0.001 + Haiku exec+synth $0.001 = ~$0.002
-//   Complex write query:   Sonnet plan $0.001 + Haiku exec $0.001 + Sonnet synth $0.004 = ~$0.006
-//   Old approach (Sonnet throughout):  ~$0.012–0.020
-//   Savings: 3–8x per query
 
 const HAIKU = "claude-haiku-4-5-20251001";
 const SONNET = "claude-sonnet-4-6";
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
 
+// SDK types don't always expose cache_control on TextBlockParam even though
+// the API fully supports it. This helper type lets us pass it without errors.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnySystem = any;
+
 // ── Planner System Prompt (Sonnet) ────────────────────────────────────────────
-// Kept intentionally short — Sonnet only needs to route and instruct, not execute.
-// Cached, so repeat planner calls cost almost nothing in input tokens.
 
 const PLANNER_SYSTEM = `You are the planning layer for a personal assistant serving the Miller family. Your only job is to analyze a user request and produce a JSON execution plan.
 
@@ -58,7 +55,7 @@ Rules for useHaikuSynthesis (set to false only when the final response needs):
 - Long-form writing or editing
 - Everything else: true (Haiku handles it fine)
 
-The instruction field: a precise 1–2 sentence task for the executor.
+The instruction field: a precise 1-2 sentence task for the executor.
 - Name which tools to use
 - Specify output format (e.g. "bullet list", "table", "plain prose")
 - For reads: tell it to be concise and skip noise
@@ -68,8 +65,6 @@ Today: ${format(new Date(), "EEEE, MMMM d, yyyy h:mm a")}
 Available tools: get_emails, get_email_full, send_email, search_emails, get_calendar_events, get_today_events, create_calendar_event, update_calendar_event, delete_calendar_event, find_available_slots, get_slack_channels, get_slack_messages, send_slack_message, get_slack_activity`;
 
 // ── Executor System Prompt (Haiku) ────────────────────────────────────────────
-// Full PA context — Haiku needs this to act with the right tone and judgment.
-// Heavily cached, so the long prompt costs almost nothing after the first call.
 
 const EXECUTOR_SYSTEM = `You are an elite personal and executive assistant for the Miller family. You have direct access to their Gmail, Google Calendar, and family Slack workspace.
 
@@ -87,7 +82,7 @@ const EXECUTOR_SYSTEM = `You are an elite personal and executive assistant for t
 - Not everything is urgent. Triage ruthlessly.
 
 **Tool use:**
-- Fetch only what's needed. 10–20 items is usually enough.
+- Fetch only what's needed. 10-20 items is usually enough.
 - Parallelize independent fetches (e.g. email + calendar at once).
 - Synthesize into clean output — never dump raw JSON.
 
@@ -354,25 +349,23 @@ const FALLBACK_PLAN: ExecutionPlan = {
 };
 
 // Phase 1: Sonnet creates a lightweight plan.
-// Cached system prompt + small JSON output = very cheap.
 async function createPlan(
   userMessage: string,
   history: Anthropic.MessageParam[]
 ): Promise<ExecutionPlan> {
   try {
-    // Only send recent history to keep the planning call small
     const recentHistory = history.slice(-6);
 
     const response = await client.messages.create({
       model: SONNET,
-      max_tokens: 200, // Plans are small
+      max_tokens: 200,
       system: [
         {
           type: "text",
           text: PLANNER_SYSTEM,
-          cache_control: { type: "ephemeral" }, // Cache the planner prompt
+          cache_control: { type: "ephemeral" },
         },
-      ],
+      ] as AnySystem,
       messages: [
         ...recentHistory,
         { role: "user", content: userMessage },
@@ -382,7 +375,6 @@ async function createPlan(
     const text = response.content.find((b) => b.type === "text");
     if (!text || text.type !== "text") return FALLBACK_PLAN;
 
-    // Strip any accidental markdown fences
     const raw = text.text.replace(/```json\n?|\n?```/g, "").trim();
     const plan = JSON.parse(raw) as ExecutionPlan;
 
@@ -392,29 +384,25 @@ async function createPlan(
       instruction: plan.instruction || FALLBACK_PLAN.instruction,
     };
   } catch {
-    // Never crash — fall back to safe defaults
     return FALLBACK_PLAN;
   }
 }
 
 // Phase 2: Haiku runs the tool loop.
-// Returns the complete message history (with tool results) and any final text Haiku produced.
 async function runHaikuToolLoop(
   messages: Anthropic.MessageParam[],
   plan: ExecutionPlan,
   accessToken: string,
   onToolCall?: (name: string, input: Record<string, unknown>) => void
 ): Promise<{ messages: Anthropic.MessageParam[]; haikuFinalText: string | null }> {
-  // Inject the plan instruction so Haiku knows exactly what to do
-  const systemWithInstruction = [
+  const systemWithInstruction: AnySystem = [
     {
-      type: "text" as const,
+      type: "text",
       text: EXECUTOR_SYSTEM,
-      cache_control: { type: "ephemeral" as const }, // Cache the full PA prompt
+      cache_control: { type: "ephemeral" },
     },
     {
-      type: "text" as const,
-      // This small addition tells Haiku its specific task for this request
+      type: "text",
       text: `\n\n**TASK FOR THIS REQUEST:** ${plan.instruction}`,
     },
   ];
@@ -428,7 +416,7 @@ async function runHaikuToolLoop(
 
     const response = await client.messages.create({
       model: HAIKU,
-      max_tokens: 2048, // Haiku doesn't need 4k — keeps costs lower
+      max_tokens: 2048,
       system: systemWithInstruction,
       tools: TOOLS,
       messages: currentMessages,
@@ -483,7 +471,6 @@ async function runHaikuToolLoop(
 }
 
 // Phase 3 (conditional): Sonnet synthesizes when quality matters.
-// Only invoked for drafting, complex reasoning, or nuanced judgment.
 async function* sonnetSynthesisStream(
   messages: Anthropic.MessageParam[],
   originalInstruction: string
@@ -505,7 +492,7 @@ async function* sonnetSynthesisStream(
         text: EXECUTOR_SYSTEM,
         cache_control: { type: "ephemeral" },
       },
-    ],
+    ] as AnySystem,
     messages: synthesisMessages,
   });
 
@@ -525,12 +512,9 @@ export interface ChatOptions {
   onToolCall?: (name: string, input: Record<string, unknown>) => void;
 }
 
-// Non-streaming chat (used internally for briefings).
-// Always uses Sonnet since briefings warrant the quality.
+// Non-streaming chat — used internally for briefings (always Sonnet quality).
 export async function chat(options: ChatOptions): Promise<string> {
   const { messages, accessToken, onToolCall } = options;
-
-  // Briefings and forced-sonnet calls: Sonnet throughout
   const model = options.model === "haiku" ? HAIKU : SONNET;
 
   const anthropicMessages: Anthropic.MessageParam[] = messages.map((m) => ({
@@ -547,7 +531,7 @@ export async function chat(options: ChatOptions): Promise<string> {
     const response = await client.messages.create({
       model,
       max_tokens: 4096,
-      system: [{ type: "text", text: EXECUTOR_SYSTEM, cache_control: { type: "ephemeral" } }],
+      system: [{ type: "text", text: EXECUTOR_SYSTEM, cache_control: { type: "ephemeral" } }] as AnySystem,
       tools: TOOLS,
       messages: currentMessages,
     });
@@ -594,15 +578,15 @@ export async function* chatStream(options: ChatOptions): AsyncGenerator<string> 
 
   const lastUserMessage = messages[messages.length - 1]?.content || "";
 
-  // ── Phase 1: Plan (Sonnet) ──────────────────────────────────────────────────
+  // Phase 1: Plan (Sonnet)
   const plan = await createPlan(lastUserMessage, anthropicMessages.slice(0, -1));
 
-  // ── Phase 2a: No tools needed — Haiku responds directly ────────────────────
+  // Phase 2a: No tools needed — Haiku responds directly
   if (!plan.requiresTools) {
     const stream = await client.messages.stream({
       model: HAIKU,
       max_tokens: 1024,
-      system: [{ type: "text", text: EXECUTOR_SYSTEM, cache_control: { type: "ephemeral" } }],
+      system: [{ type: "text", text: EXECUTOR_SYSTEM, cache_control: { type: "ephemeral" } }] as AnySystem,
       messages: anthropicMessages,
     });
     for await (const event of stream) {
@@ -613,7 +597,7 @@ export async function* chatStream(options: ChatOptions): AsyncGenerator<string> 
     return;
   }
 
-  // ── Phase 2b: Haiku tool loop ───────────────────────────────────────────────
+  // Phase 2b: Haiku tool loop
   const { messages: loopMessages, haikuFinalText } = await runHaikuToolLoop(
     anthropicMessages,
     plan,
@@ -621,28 +605,24 @@ export async function* chatStream(options: ChatOptions): AsyncGenerator<string> 
     onToolCall
   );
 
-  // ── Phase 3a: Haiku synthesis (most queries) ────────────────────────────────
+  // Phase 3a: Haiku synthesis (most queries)
   if (plan.useHaikuSynthesis) {
-    // If Haiku already produced a final text in the tool loop, stream it char by char
     if (haikuFinalText) {
-      // Simulate streaming for consistent UX
       const chunkSize = 8;
       for (let i = 0; i < haikuFinalText.length; i += chunkSize) {
         yield haikuFinalText.slice(i, i + chunkSize);
-        // Tiny yield to keep the event loop responsive without a real sleep
         await new Promise((r) => setImmediate(r));
       }
       return;
     }
 
-    // Haiku didn't produce a final text (ended in tool_use) — ask it to synthesize
     const stream = await client.messages.stream({
       model: HAIKU,
       max_tokens: 2048,
       system: [
         { type: "text", text: EXECUTOR_SYSTEM, cache_control: { type: "ephemeral" } },
         { type: "text", text: `\n\n**TASK:** ${plan.instruction}` },
-      ],
+      ] as AnySystem,
       messages: loopMessages,
     });
     for await (const event of stream) {
@@ -653,12 +633,11 @@ export async function* chatStream(options: ChatOptions): AsyncGenerator<string> 
     return;
   }
 
-  // ── Phase 3b: Sonnet synthesis (drafts, complex reasoning) ──────────────────
+  // Phase 3b: Sonnet synthesis (drafts, complex reasoning)
   yield* sonnetSynthesisStream(loopMessages, plan.instruction);
 }
 
 // ── Daily Briefing ────────────────────────────────────────────────────────────
-// Always Sonnet — quality matters for the flagship daily summary.
 
 export async function generateDailyBriefing(accessToken: string): Promise<string> {
   const prompt = `Generate my morning briefing for ${format(new Date(), "EEEE, MMMM d, yyyy")}.
@@ -671,16 +650,16 @@ Steps:
 Format:
 ## Good morning! Here's your ${format(new Date(), "EEEE")} briefing.
 
-**📅 Today's Schedule** — [count] events
+**Today's Schedule** — [count] events
 [Time · Title · Location/Meet link if present]
 
-**📧 Email Highlights** — [count] unread
-[Top 3–5 by importance. Flag anything urgent with ⚡]
+**Email Highlights** — [count] unread
+[Top 3-5 by importance. Flag anything urgent]
 
-**💬 Family Slack**
+**Family Slack**
 [Notable messages or "Quiet overnight" if nothing significant]
 
-**⚡ Action Items**
+**Action Items**
 [Bullets — what actually needs attention today]
 
 Rules: be tight, skip noise, flag conflicts or buffer-time issues.`;
