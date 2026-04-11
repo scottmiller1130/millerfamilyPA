@@ -100,16 +100,38 @@ export default async function SettingsPage() {
         {/* Cost info */}
         <div className="rounded-xl border border-border bg-surface-2 p-4 mb-4">
           <h2 className="text-sm font-semibold text-white mb-2">Cost Optimization</h2>
-          <div className="space-y-2 text-xs text-zinc-400">
-            <p>This app is designed to be cheap to run:</p>
-            <ul className="list-disc list-inside space-y-1 ml-2">
-              <li><strong className="text-zinc-300">Smart routing:</strong> Simple queries use Claude Haiku (~5x cheaper)</li>
-              <li><strong className="text-zinc-300">Prompt caching:</strong> System prompt cached — saves ~90% on repeat calls</li>
-              <li><strong className="text-zinc-300">Briefing cache:</strong> Daily briefing generated once, cached in SQLite all day</li>
-              <li><strong className="text-zinc-300">Tool efficiency:</strong> Only fetches what&apos;s needed per request</li>
+          <div className="space-y-3 text-xs text-zinc-400">
+            <p>Uses a <strong className="text-zinc-300">Plan → Execute → Synthesize</strong> pipeline:</p>
+            <div className="rounded-lg bg-surface-3 p-3 space-y-2 font-mono text-xs">
+              <div className="flex items-start gap-2">
+                <span className="text-purple-400 font-semibold flex-shrink-0">1 PLAN</span>
+                <span className="text-zinc-400">Sonnet (~150 token output) decides what tools to call and whether Haiku can handle the response</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <span className="text-blue-400 font-semibold flex-shrink-0">2 EXEC</span>
+                <span className="text-zinc-400">Haiku runs all tool calls (Gmail, Calendar, Slack fetches) — cheap per iteration</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <span className="text-emerald-400 font-semibold flex-shrink-0">3 SYNTH</span>
+                <span className="text-zinc-400">Haiku synthesizes for reads/summaries (~80% of queries). Sonnet only for drafting emails or complex judgment.</span>
+              </div>
+            </div>
+            <ul className="list-disc list-inside space-y-1 ml-1">
+              <li><strong className="text-zinc-300">Prompt caching:</strong> Both system prompts cached — ~90% input token savings</li>
+              <li><strong className="text-zinc-300">Briefing cache:</strong> Generated once daily, served from SQLite</li>
+              <li><strong className="text-zinc-300">Haiku max_tokens: 2048</strong> vs Sonnet&apos;s 4096 — saves on output costs</li>
             </ul>
-            <p className="mt-2 text-muted">
-              Estimated cost for typical family usage: <strong className="text-zinc-300">$2–8/month</strong>
+            <div className="rounded-lg bg-surface-4 p-2.5 space-y-1">
+              <p className="text-zinc-300 font-medium">Per-query cost estimate:</p>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-0.5">
+                <span>Simple read (list emails)</span><span className="text-emerald-400">~$0.002</span>
+                <span>Complex read (briefing)</span><span className="text-emerald-400">~$0.004</span>
+                <span>Draft email (Sonnet synth)</span><span className="text-amber-400">~$0.006</span>
+                <span>Old approach (Sonnet throughout)</span><span className="text-red-400">~$0.015</span>
+              </div>
+            </div>
+            <p className="text-muted">
+              Estimated monthly cost for a family: <strong className="text-zinc-300">$1–5/month</strong>
             </p>
           </div>
         </div>
@@ -127,8 +149,12 @@ export default async function SettingsPage() {
               <span className="text-zinc-300">SQLite (local)</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted">AI Models</span>
-              <span className="text-zinc-300">claude-sonnet-4-6 / claude-haiku-4-5</span>
+              <span className="text-muted">Planner / Synthesizer</span>
+              <span className="text-zinc-300">claude-sonnet-4-6</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted">Executor</span>
+              <span className="text-zinc-300">claude-haiku-4-5</span>
             </div>
           </div>
         </div>
