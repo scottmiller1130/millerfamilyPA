@@ -27,5 +27,22 @@ module.exports = {
       log_date_format: "YYYY-MM-DD HH:mm:ss",
       merge_logs: true,
     },
+    {
+      // Sends the weekly Slack family update every Sunday at 6 PM.
+      // Requires CRON_SECRET and WEEKLY_UPDATE_CHANNEL_ID in .env.local
+      name: "miller-pa-weekly",
+      script: "scripts/send-weekly-update.mjs",
+      cwd: __dirname,
+      cron_restart: "0 18 * * 0",
+      autorestart: false,
+      watch: false,
+      env: {
+        NODE_ENV: "production",
+      },
+      error_file: "./logs/weekly-update-error.log",
+      out_file: "./logs/weekly-update.log",
+      log_date_format: "YYYY-MM-DD HH:mm:ss",
+      merge_logs: true,
+    },
   ],
 };

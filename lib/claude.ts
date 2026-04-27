@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { format } from "date-fns";
+import { format, subDays } from "date-fns";
 import * as gmail from "./gmail";
 import * as calendar from "./google-calendar";
 import * as slack from "./slack";
@@ -635,6 +635,39 @@ export async function* chatStream(options: ChatOptions): AsyncGenerator<string> 
 
   // Phase 3b: Sonnet synthesis (drafts, complex reasoning)
   yield* sonnetSynthesisStream(loopMessages, plan.instruction);
+}
+
+// ── Weekly Slack Update ───────────────────────────────────────────────────────
+
+export async function generateWeeklySlackUpdate(): Promise<string> {
+  const weekStart = format(subDays(new Date(), 7), "EEEE, MMMM d");
+  const weekEnd = format(new Date(), "EEEE, MMMM d, yyyy");
+
+  const prompt = `Generate a weekly family Slack digest for the week of ${weekStart} – ${weekEnd}.
+
+Steps:
+1. get_slack_activity with hours_back: 168 — full 7 days of messages across all channels
+
+Format:
+## 📋 Weekly Family Update — ${weekStart} to ${weekEnd}
+
+**Highlights**
+[3-5 most notable conversations, decisions, or moments from the week]
+
+**By Channel**
+[For each active channel: a brief 1-2 sentence summary of key topics discussed]
+
+**Follow-ups**
+[Anything that was raised but not resolved — or "Nothing outstanding" if clear]
+
+Rules: warm, personal tone. Skip routine noise. Surface what the family actually talked about and decided this week.`;
+
+  // Slack tools don't need a Google OAuth token — pass empty string
+  return chat({
+    messages: [{ role: "user", content: prompt }],
+    accessToken: "",
+    model: "haiku",
+  });
 }
 
 // ── Daily Briefing ────────────────────────────────────────────────────────────
